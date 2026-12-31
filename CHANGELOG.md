@@ -7,6 +7,20 @@ version may change behaviour.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-31
+
+### J10 twin fork
+
+- Add left and right hopper alerts and Coffee Eye cup detection on EF1139.
+  Treat either hopper alert as a general bean warning.
+- Require a fresh ready state before J10 twin commands, except cancel.
+  Require cup detection and a complete stored recipe to brew. Preserve the
+  grind and bean split together. Omit undeclared maintenance programs.
+- Send a brew request at most once and require confirmed setting readback
+  across profiles. Make missing settings unavailable.
+- Exercise simulated pairing, monitoring and opt-in controls in an isolated
+  Green Core 2026.12.4 container. Hardware behavior remains unverified.
+
 ## [0.7.0] - 2026-11-28
 
 ### Added
@@ -344,7 +358,8 @@ The behaviour of the integration is unchanged.
   status, problem and maintenance sensors and brew counters; opt-in brew buttons
   with the factory recipes; diagnostics; English and German translations.
 
-[Unreleased]: https://github.com/dominikgysin/HomeAssistant-Jura-WiFi-Integration/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/wi-adam/HomeAssistant-Jura-WiFi-Integration/commits/j10-twin/v0.7.1
+[0.7.1]: https://github.com/wi-adam/HomeAssistant-Jura-WiFi-Integration/tree/j10-twin/v0.7.1
 [0.7.0]: https://github.com/dominikgysin/HomeAssistant-Jura-WiFi-Integration/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/dominikgysin/HomeAssistant-Jura-WiFi-Integration/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/dominikgysin/HomeAssistant-Jura-WiFi-Integration/compare/v0.5.2...v0.5.3

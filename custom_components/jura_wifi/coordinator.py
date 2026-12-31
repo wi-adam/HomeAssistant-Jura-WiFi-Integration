@@ -306,7 +306,7 @@ class JuraWifiCoordinator(DataUpdateCoordinator[JuraWifiData]):
         """
         self._failures = 0
         if with_settings:
-            self._settings.update(snapshot.settings or {})
+            self._settings = dict(snapshot.settings or {})
             self._settings_read = dt_util.utcnow()
             self._settings_due = False
         previous = self._snapshot
@@ -626,15 +626,25 @@ class JuraWifiCoordinator(DataUpdateCoordinator[JuraWifiData]):
         """
         async with self._lock:
             self._ensure_idle()
-            stored = await self._async_command(
-                self.client.write_setting,
-                definition.p_argument,
-                value,
-                translation_key="setting_failed",
-                placeholders={"setting": label},
-            )
-        self._settings[definition.p_argument.upper()] = stored
-        self._settings_due = True
+            key = definition.p_argument.upper()
+            self._settings_due = True
+            try:
+                stored = await self._async_command(
+                    self.client.write_setting,
+                    definition.p_argument,
+                    value,
+                    translation_key="setting_failed",
+                    placeholders={"setting": label},
+                )
+            except HomeAssistantError:
+                # The machine might have applied a write even if its response
+                # was lost. Do not display either value as confirmed.
+                self._settings.pop(key, None)
+                self.async_set_updated_data(
+                    dataclasses.replace(self.data, settings=dict(self._settings))
+                )
+                raise
+            self._settings[key] = stored
         self.async_set_updated_data(
             dataclasses.replace(self.data, settings=dict(self._settings))
         )

@@ -8,6 +8,7 @@ from .api import (
     ACTIVITY_PROGRAMMING,
 )
 from .coordinator import JuraWifiData
+from .j10 import HOPPER_ALERTS
 
 STATUS_OFFLINE = "offline"
 STATUS_ATTENTION = "attention"
@@ -76,6 +77,8 @@ def machine_status(data: JuraWifiData) -> str:
         return STATUS_SWITCHING_OFF
     if snapshot.errors & TRANSIENT_ALERTS:
         return STATUS_BUSY
+    if alerts & HOPPER_ALERTS:
+        return STATUS_ATTENTION
     if "energy_safe" in alerts:
         return STATUS_ENERGY_SAVING
     return STATUS_READY

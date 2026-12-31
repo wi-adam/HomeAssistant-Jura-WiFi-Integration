@@ -311,7 +311,7 @@ def test_pair_without_hash(fake: MagicMock) -> None:
 def test_brew_accepted(fake: MagicMock) -> None:
     """An @tp reply means the machine accepted the recipe."""
     _client().brew("espresso")
-    fake.brew.assert_called_once_with("espresso", retry=True)
+    fake.brew.assert_called_once_with("espresso", retry=False)
     fake.close.assert_called_once()
 
 
@@ -332,7 +332,7 @@ def test_brew_uses_the_recipe_stored_on_the_machine(
     fake.read_pmode_product.assert_called_once()
     assert fake.read_pmode_product.call_args.args == (product,)
     fake.brew.assert_called_once_with(
-        product, retry=True, **E8_RECIPE_ARGUMENTS[product]
+        product, retry=False, **E8_RECIPE_ARGUMENTS[product]
     )
 
 
@@ -382,7 +382,7 @@ def test_brew_falls_back_to_the_factory_recipe(
 
     _client().brew("espresso")
 
-    fake.brew.assert_called_once_with("espresso", retry=True)
+    fake.brew.assert_called_once_with("espresso", retry=False)
 
 
 @pytest.mark.parametrize("product", ["cortado", "americano"])
@@ -398,7 +398,7 @@ def test_brew_asks_the_machine_also_for_drinks_the_profile_calls_not_programmabl
 
     fake.read_pmode_product.assert_called_once()
     fake.brew.assert_called_once_with(
-        product, retry=True, **E8_RECIPE_ARGUMENTS[product]
+        product, retry=False, **E8_RECIPE_ARGUMENTS[product]
     )
 
 
@@ -992,13 +992,14 @@ def test_write_setting_returns_what_the_machine_stores(fake: MagicMock) -> None:
     assert _client().write_setting("13", "213C") == "3C"
 
 
-def test_write_setting_without_a_readback_returns_the_written_value(
+def test_write_setting_without_a_readback_fails(
     fake: MagicMock,
 ) -> None:
-    """The write is verified by the library; a failing second read is no failure."""
+    """An acknowledgement alone cannot confirm a write."""
     fake.write_setting.return_value = "@tm:13"
     fake.read_setting.side_effect = ValueError("checksum mismatch")
-    assert _client().write_setting("13", "213c") == "213C"
+    with pytest.raises(JuraWifiError):
+        _client().write_setting("13", "213c")
 
 
 @pytest.mark.parametrize(
@@ -1037,7 +1038,7 @@ def test_brew_options_replace_the_stored_recipe(fake: MagicMock) -> None:
     _client().brew("espresso", {"ml": 60, "temperature": "high"})
 
     fake.brew.assert_called_once_with(
-        "espresso", retry=True, strength=8, ml=60, temperature="high"
+        "espresso", retry=False, strength=8, ml=60, temperature="high"
     )
 
 
@@ -1046,7 +1047,7 @@ def test_brew_options_without_a_stored_recipe_leave_the_rest_to_the_profile(
 ) -> None:
     """A machine that keeps its recipes to itself gets the factory recipe."""
     _client().brew("espresso", {"ml": 60})
-    fake.brew.assert_called_once_with("espresso", retry=True, ml=60)
+    fake.brew.assert_called_once_with("espresso", retry=False, ml=60)
 
 
 def _product(name: str):
@@ -1237,7 +1238,7 @@ def test_a_cold_extraction_keeps_the_stored_recipe(fake: MagicMock) -> None:
 
     fake.brew.assert_called_once_with(
         "coffee",
-        retry=True,
+        retry=False,
         strength=8,
         ml=140,
         temperature=2,
@@ -1256,7 +1257,7 @@ def test_a_cold_extraction_replaces_the_stored_temperature_on_an_old_machine(
     _z10_client("EF545").brew("coffee", {"preselections": ("coldbrew",)})
 
     fake.brew.assert_called_once_with(
-        "coffee", retry=True, strength=8, ml=140, preselections=("coldbrew",)
+        "coffee", retry=False, strength=8, ml=140, preselections=("coldbrew",)
     )
 
 

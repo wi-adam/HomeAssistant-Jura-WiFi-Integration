@@ -22,7 +22,6 @@ import ifaddr
 from jura_connect import (
     KIND_BYPASS,
     KIND_COFFEE_STRENGTH,
-    KIND_MILK_AMOUNT,
     KIND_MILK_BREAK,
     KIND_MILK_FOAM_AMOUNT,
     KIND_TEMPERATURE,
@@ -48,7 +47,9 @@ from jura_connect import (
     probe,
 )
 
+from . import j10
 from .const import DISCOVERY_TIMEOUT, SESSION_GAP_SECONDS
+from .recipe import BREW_ARGUMENT_BY_KIND, recipe_from_stored
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,26 +68,10 @@ AUTH_FAILURE_STATES = frozenset({"WRONG_HASH", "WRONG_PIN"})
 # The maintenance percent bank reports 0xFF for indicators a machine lacks.
 PERCENT_NOT_REPORTED = 0xFF
 
-# Millilitre parameters travel as one byte of 5 ml ticks.
-ML_PER_TICK = 5
-
 # Maintenance programs that are started even if the profile of the machine does not
 # list them. Only the GIGA 6 profiles declare the coffee system rinse, yet a real
 # E8 (SDS) runs it as well when it gets the same verb (@TG:22).
 UNDECLARED_PROGRAMS = frozenset({"coffee_rinse"})
-
-# The recipe parameters of a drink and the keyword with which ``JuraClient.brew``
-# takes each of them. The grinder parameters are left to the defaults of the
-# library: only one profile is known to use them and they are not verified.
-BREW_ARGUMENT_BY_KIND = {
-    KIND_COFFEE_STRENGTH: "strength",
-    KIND_WATER_AMOUNT: "ml",
-    KIND_TEMPERATURE: "temperature",
-    KIND_MILK_AMOUNT: "milk",
-    KIND_MILK_FOAM_AMOUNT: "milk_foam",
-    KIND_MILK_BREAK: "milk_break",
-    KIND_BYPASS: "bypass",
-}
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -336,47 +321,6 @@ def describe_activity(
         return MachineActivity(kind, progress.subject)
     # Only language-download or clock-sync frames: alive, but nothing to name.
     return MachineActivity(ACTIVITY_BUSY)
-
-
-def _decode_parameter(param: ProductParam, raw: int) -> int | None:
-    """Return the value in XML units that the library encodes to the byte ``raw``.
-
-    This is the inverse of :meth:`ProductParam.encode`. Millilitre parameters are
-    stored in ticks, everything else as it is; trying both and keeping the one
-    that encodes back to ``raw`` leaves no room for a wrong guess. ``None`` if the
-    byte is not a valid value for the parameter.
-    """
-    for candidate in (raw, raw * ML_PER_TICK):
-        try:
-            if param.encode(candidate) == raw:
-                return candidate
-        except ValueError:
-            continue
-    return None
-
-
-def recipe_from_stored(definition: ProductDef, stored: str) -> dict[str, int]:
-    """Turn the recipe stored on the machine into ``JuraClient.brew`` arguments.
-
-    ``stored`` is the hex payload the machine returns for a drink (``@TM:41``).
-    It uses the byte layout of the brew command, so the byte of every parameter is
-    read at the offset the machine profile gives for it. Parameters that are
-    missing or hold a value the profile does not accept are left out; the library
-    then takes its default for them.
-    """
-    try:
-        blob = bytes.fromhex(stored)
-    except ValueError:
-        return {}
-    arguments: dict[str, int] = {}
-    for param in definition.params:
-        keyword = BREW_ARGUMENT_BY_KIND.get(param.kind)
-        if keyword is None or param.offset >= len(blob):
-            continue
-        value = _decode_parameter(param, blob[param.offset])
-        if value is not None:
-            arguments[keyword] = value
-    return arguments
 
 
 def brew_arguments(
@@ -712,6 +656,8 @@ class JuraWifiClient:
                 client.close()
 
         status = info.status
+        if self.profile.code == j10.PROFILE and len(status.raw) < 8:
+            raise JuraWifiError("Incomplete J10 twin status")
         return MachineSnapshot(
             active_alerts=frozenset(status.active_alerts),
             errors=frozenset(status.errors),
@@ -763,11 +709,24 @@ class JuraWifiClient:
         with self._gate.session():
             client = self._open()
             try:
+                if self.profile.code == j10.PROFILE:
+                    j10.check_ready(client, READ_TIMEOUT)
                 reply = client.write_setting(p_argument, value, timeout=SETTING_TIMEOUT)
-                try:
-                    stored = client.read_setting(p_argument, timeout=SETTING_TIMEOUT)
-                except (ValueError, OSError):
-                    stored = ""
+                if reply.strip().lower().startswith("@an:error"):
+                    raise ValueError("machine refused the setting")
+                stored = client.read_setting(
+                    p_argument, timeout=SETTING_TIMEOUT
+                ).upper()
+                # Auto-off may omit its one-byte size marker on read.
+                expected = value.upper()
+                allowed = {expected}
+                if p_argument == "13" and (
+                    (len(expected) == 4 and expected.startswith("21"))
+                    or (len(expected) == 6 and expected.startswith("22"))
+                ):
+                    allowed.add(expected[2:])
+                if not stored or stored not in allowed:
+                    raise ValueError("Could not verify the stored setting")
             except TimeoutError as err:
                 raise JuraWifiError(
                     "the machine did not answer the setting request"
@@ -778,9 +737,7 @@ class JuraWifiClient:
                 raise JuraWifiError(str(err)) from err
             finally:
                 client.close()
-        if reply.strip().lower().startswith("@an:error"):
-            raise JuraWifiError(f"machine refused the setting ({reply!r})")
-        return (stored or value).upper()
+        return stored
 
     def _stored_recipe(
         self, client: JuraClient, product: str, preselections: Iterable[str] = ()
@@ -827,18 +784,28 @@ class JuraWifiClient:
         ``options`` are arguments for ``JuraClient.brew`` that replace the matching
         parameters of the stored recipe; everything else stays as the machine has it.
         ``preselections`` among them (the cold extraction) are applied to that
-        recipe. Falls back to the factory recipe of the profile if the machine does
+        recipe. Except on the J10 twin, use the factory recipe if the machine does
         not hand its recipes out.
         """
         options = options or {}
         with self._gate.session():
             client = self._open()
             try:
-                stored = self._stored_recipe(
-                    client, product, options.get("preselections", ())
-                )
-                arguments = {**stored, **options}
-                reply = client.brew(product, retry=True, **arguments)
+                if self.profile.code == j10.PROFILE:
+                    reply = j10.brew_saved(
+                        client,
+                        self.profile,
+                        product,
+                        options,
+                        recipe_timeout=RECIPE_TIMEOUT,
+                        status_timeout=READ_TIMEOUT,
+                    )
+                else:
+                    stored = self._stored_recipe(
+                        client, product, options.get("preselections", ())
+                    )
+                    arguments = {**stored, **options}
+                    reply = client.brew(product, retry=False, **arguments)
             except TimeoutError as err:
                 raise JuraWifiError(
                     "the machine did not answer the brew request"
@@ -880,6 +847,12 @@ class JuraWifiClient:
         with self._gate.session():
             client = self._open()
             try:
+                if self.profile.code == j10.PROFILE:
+                    if process not in {p.name for p in self.profile.processes}:
+                        raise ValueError(
+                            "Maintenance program absent from J10 twin profile"
+                        )
+                    j10.check_ready(client, READ_TIMEOUT)
                 self._process_runner(client, process).start(timeout=READ_TIMEOUT)
             except TimeoutError as err:
                 raise JuraWifiError(

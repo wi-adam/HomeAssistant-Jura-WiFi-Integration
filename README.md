@@ -2,7 +2,38 @@
   <img src="https://raw.githubusercontent.com/dominikgysin/HomeAssistant-Jura-WiFi-Integration/main/custom_components/jura_wifi/brand/icon@2x.png" alt="JURA Wi-Fi Connect logo" width="128">
 </p>
 
-# JURA Wi-Fi Connect for Home Assistant
+# JURA Wi-Fi Connect for Home Assistant · J10 twin fork
+
+This fork starts from [upstream v0.7.0](https://github.com/dominikgysin/HomeAssistant-Jura-WiFi-Integration/releases/tag/v0.7.0).
+Use **monitoring only** on a physical machine. Leave Brew buttons,
+Maintenance buttons and Machine settings off. This fork shares the upstream
+domain, so install only one copy. The upstream Marketplace entry installs
+different code.
+
+## J10 twin (EF1139)
+
+The fork adds separate hopper warnings and a Coffee Eye cup sensor. Either
+hopper warning also turns on Beans empty. Alert sensors go unavailable when
+the last poll failed or the machine is reporting activity instead of status.
+A cup reading is a snapshot. It cannot guarantee cup size, position or presence
+at dispense time.
+
+**Control changes are simulator-tested only.** The J10 twin requires a new
+ready status in the command session before brewing, starting maintenance or
+writing settings. Brewing also requires a positive cup signal and a valid
+saved recipe. If the machine withholds its recipes, remote brewing stays
+unavailable. The fork preserves the saved grinder split and grind setting
+together. It omits the undeclared coffee system rinse. Cancel remains available
+while busy. All models send a brew request only once and require setting
+readback. A missing confirmation makes the affected setting unavailable
+until a fresh read succeeds.
+
+Run `scripts/verify_green.sh` with Docker to exercise Core 2026.12.4 with
+the pinned wheel and a loopback simulator. The script fetches and verifies
+the wheel, then runs the test with external networking disabled. It uses
+synthetic data and no live Home Assistant configuration.
+
+## Upstream background
 
 Local integration for JURA coffee machines with a **Wi-Fi Connect** dongle (the
 one the J.O.E. app uses). It talks directly to the dongle on TCP port 51515. No
@@ -20,7 +51,7 @@ It is built on the reverse-engineered
 bundles the machine profiles of the J.O.E. app. This project is not affiliated
 with JURA. The logo is an original drawing and not related to any JURA logo.
 
-## Status
+## Upstream hardware reports
 
 | Area | State |
 | --- | --- |
@@ -46,21 +77,7 @@ HACS and the Marketplace show these notes when they offer an update.
 
 ## Installation
 
-### Marketplace or HACS (recommended)
-
-The integration is in the default list of HACS as **JURA Wi-Fi Connect**; no
-custom repository is needed.
-
-- **Home Assistant 2026.11 and newer** has HACS built in as the **Marketplace**
-  (the HACS installer stops at 2026.11). Prepare the machine as in steps 1 and 2
-  of [Setup](#setup), open *Settings → Marketplace*, search for **JURA Wi-Fi
-  Connect** and select **Install**. This opens the setup directly, without a
-  restart. Updates need a restart, which a repair offers.
-- **Home Assistant 2025.10 to 2026.10 with HACS:** search for **JURA Wi-Fi
-  Connect** in HACS, press **Download**, restart Home Assistant and continue
-  with [Setup](#setup).
-
-### Manual
+### Manual installation of this fork
 
 Copy `custom_components/jura_wifi` into the `custom_components` folder of your
 Home Assistant configuration and restart Home Assistant.
@@ -78,7 +95,7 @@ Home Assistant configuration and restart Home Assistant.
    serves one connection at a time.
 2. Switch the machine on and leave its display on the **start screen** (no menu
    open).
-3. *Settings → Devices & services → Add integration → JURA Wi-Fi Connect*.
+3. *Settings → Devices & services → Add integration → JURA Wi-Fi Connect (J10 twin fork)*.
 4. Enter the **IP address of the dongle** (give it a fixed lease in your router).
 5. Confirm the **connection request with OK** on the machine within 60 seconds.
    Home Assistant stores the credentials issued by the machine; the request only
@@ -139,15 +156,12 @@ A press brews the drink **with the recipe that is stored on the machine**, the
 one you get when you select the drink at its display, including what you have
 adjusted there (strength, amount, foam time and so on). The recipe is read from
 the machine at the moment of the press. A machine that does not hand out its
-recipes brews the factory recipe of its profile instead.
+recipes uses the factory recipe on other models. The J10 twin refuses the request.
 
-- Put a **cup under the spout** first. The machine cannot tell whether there is
-  one. For milk drinks the milk system has to be connected.
+- Put a **cup under the spout** first. Always verify placement in person. For milk drinks the milk system has to be connected.
 - Drinks that are blocked by an active alert (for example an empty water tank)
   are refused, and so is a second drink while the machine is busy.
-- A machine in energy-saving mode is woken up by the command. If it ignores the
-  first one while it wakes, the command is sent a second time; if it still does
-  not start, press the button again.
+- Wake the machine first. No brew request is retried automatically.
 - Use `button.press` in scripts and automations, or the action below to change
   single parameters of the recipe.
 
@@ -233,7 +247,7 @@ water coming out of the coffee spout, so put a cup or the drip tray under it
 first. The machine counts it in *Coffee system rinses performed*. The machine
 profile of the E8 does not list this program (only the GIGA 6 profiles do), but a
 real E8 (SDS) runs it when it gets the command of the J.O.E. app; the button is
-therefore offered for every machine. A machine that does not know the command
+therefore offered on models other than the J10 twin. A machine that does not know the command
 reports a failed start.
 
 ### Cancel
@@ -475,7 +489,7 @@ The workflows in `.github/workflows` check the repository with
 night. HACS requires both to pass, without ignored checks, before it takes an
 integration into its default list, so keep them green.
 
-## Releases
+## Upstream releases
 
 The versions follow [Semantic Versioning](https://semver.org/) and every change
 is listed in the [changelog](https://github.com/dominikgysin/HomeAssistant-Jura-WiFi-Integration/blob/main/CHANGELOG.md). HACS offers the latest

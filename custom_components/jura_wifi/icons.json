@@ -1,6 +1,7 @@
 {
   "entity": {
     "binary_sensor": {
+      "cup_detected": { "default": "mdi:coffee-outline" },
       "filter_detected": { "default": "mdi:filter-outline" },
       "keys_locked": { "default": "mdi:lock-outline" },
       "remote_screen_active": { "default": "mdi:monitor" }

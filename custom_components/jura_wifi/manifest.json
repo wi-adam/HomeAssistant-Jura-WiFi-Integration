@@ -1,14 +1,13 @@
 {
   "domain": "jura_wifi",
-  "name": "JURA Wi-Fi Connect",
+  "name": "JURA Wi-Fi Connect (J10 twin fork)",
   "categories": ["appliances_cleaning.cooking"],
-  "codeowners": ["@dominikgysin"],
+  "codeowners": ["@wi-adam"],
   "config_flow": true,
-  "documentation": "https://github.com/dominikgysin/HomeAssistant-Jura-WiFi-Integration",
+  "documentation": "https://github.com/wi-adam/HomeAssistant-Jura-WiFi-Integration",
   "integration_type": "device",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/dominikgysin/HomeAssistant-Jura-WiFi-Integration/issues",
   "loggers": ["jura_connect"],
   "requirements": ["jura-connect==0.14.0"],
-  "version": "0.7.0"
+  "version": "0.7.1"
 }

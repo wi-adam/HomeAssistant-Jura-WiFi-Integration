@@ -12,6 +12,7 @@ from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from . import j10
 from .api import UNDECLARED_PROGRAMS
 from .const import CONF_ENABLE_BREWING, CONF_ENABLE_MAINTENANCE
 from .coordinator import JuraWifiConfigEntry, JuraWifiCoordinator
@@ -54,9 +55,9 @@ async def async_setup_entry(
             if product.active and product.kind in BREWABLE_KINDS
         )
     if maintenance:
-        offered = {
-            process.name for process in coordinator.profile.processes
-        } | UNDECLARED_PROGRAMS
+        offered = {process.name for process in coordinator.profile.processes}
+        if coordinator.profile.code != j10.PROFILE:
+            offered.update(UNDECLARED_PROGRAMS)
         entities.extend(
             JuraWifiMaintenanceButton(coordinator, process)
             for process in MAINTENANCE_PROGRAMS

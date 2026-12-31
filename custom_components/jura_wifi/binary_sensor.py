@@ -13,6 +13,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from . import j10
 from .coordinator import JuraWifiConfigEntry, JuraWifiCoordinator
 from .entity import JuraWifiEntity
 
@@ -88,6 +89,17 @@ ALERT_DESCRIPTIONS: tuple[JuraWifiAlertDescription, ...] = (
     _state("remote_screen_active", "remote_screen"),
 )
 
+TWIN_ALERTS = (
+    _problem("left_beans_empty", "left_bean_alert"),
+    _problem("right_beans_empty", "right_bean_alert"),
+    JuraWifiAlertDescription(
+        key="cup_detected",
+        translation_key="cup_detected",
+        alert=j10.CUP,
+        device_class=BinarySensorDeviceClass.PRESENCE,
+    ),
+)
+
 # Maintenance percent field -> entity key of the sensor that recommends the
 # maintenance once the profile's threshold is reached, like the J.O.E. app does.
 RECOMMENDATION_DESCRIPTIONS: tuple[JuraWifiRecommendationDescription, ...] = tuple(
@@ -129,6 +141,12 @@ async def async_setup_entry(
         for description in ALERT_DESCRIPTIONS
         if description.alert in known_alerts
     )
+    if coordinator.profile.code == j10.PROFILE:
+        entities.extend(
+            JuraWifiAlertSensor(coordinator, description)
+            for description in TWIN_ALERTS
+            if description.alert in known_alerts
+        )
     entities.extend(
         JuraWifiMaintenanceRecommended(coordinator, description, thresholds[field])
         for description in RECOMMENDATION_DESCRIPTIONS
@@ -169,6 +187,11 @@ class JuraWifiAlertSensor(JuraWifiEntity, BinarySensorEntity):
     @property
     def available(self) -> bool:
         """Alerts are only meaningful while the machine is reachable."""
+        if self.coordinator.profile.code == j10.PROFILE and (
+            self.coordinator.data.activity is not None
+            or self.coordinator.consecutive_failures
+        ):
+            return False
         return super().available and self.online and self.live_snapshot is not None
 
     @property
@@ -177,6 +200,11 @@ class JuraWifiAlertSensor(JuraWifiEntity, BinarySensorEntity):
         snapshot = self.live_snapshot
         if snapshot is None:
             return None
+        if (
+            self.entity_description.alert == "no_beans"
+            and self.coordinator.profile.code == j10.PROFILE
+        ):
+            return bool(snapshot.active_alerts & (j10.HOPPER_ALERTS | {"no_beans"}))
         return self.entity_description.alert in snapshot.active_alerts
 
 

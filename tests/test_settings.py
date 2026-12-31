@@ -395,7 +395,7 @@ async def test_the_machine_has_to_be_idle_for_a_write(
     mock_client.write_setting.assert_not_called()
 
 
-async def test_a_refused_write_is_reported_and_the_value_stays(
+async def test_a_failed_write_is_unavailable_until_a_new_read(
     hass: HomeAssistant,
     mock_client: MagicMock,
     machine: FakeMachine,
@@ -414,6 +414,11 @@ async def test_a_refused_write_is_reported_and_the_value_stays(
             value=12,
         )
 
+    assert (
+        state(hass, "number", mock_config_entry, "setting_hardness").state
+        == STATE_UNAVAILABLE
+    )
+    await mock_config_entry.runtime_data.async_refresh()
     assert (
         float(state(hass, "number", mock_config_entry, "setting_hardness").state) == 16
     )

@@ -54,7 +54,7 @@ FACTORY_COFFEE = "@TP:03000514000001000100000000000000"
 
 
 @pytest.fixture(autouse=True)
-def quick_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+def quick_sessions(monkeypatch: pytest.MonkeyPatch, socket_enabled: None) -> None:
     """Do not wait for the pause the real dongle needs between two sessions."""
     monkeypatch.setattr(api, "SESSION_GAP_SECONDS", 0.0)
     monkeypatch.setattr(api, "READ_TIMEOUT", 1.5)
@@ -532,8 +532,8 @@ def test_a_cold_extraction_reaches_the_machine(
         with pytest.raises(JuraWifiError, match="rejected"):
             client.brew("coffee", {"ml": 140, "preselections": ("coldbrew",)})
 
-    # the second blob is the resend for a machine that wakes up from energy saving
-    assert _commands(simulator) == ["@TM:41,03", sent, *([] if accepted else [sent])]
+    # No automatic retries, including after an explicit refusal.
+    assert _commands(simulator) == ["@TM:41,03", sent]
 
 
 def test_a_dongle_that_aborts_the_handshake_is_no_pairing_problem(
@@ -696,3 +696,174 @@ async def test_a_dongle_that_rejects_the_credentials_asks_for_pairing(
     assert entry.state is ConfigEntryState.SETUP_ERROR
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert [flow["context"]["source"] for flow in flows] == ["reauth"]
+
+
+def _j10_client(simulator: Simulator) -> JuraWifiClient:
+    """Pair over loopback, using the same library and profile as the integration."""
+    host, port = simulator.address
+    auth = JuraWifiClient(host, port, CONN_ID, "", "", "EF1139").pair()
+    _commands(simulator)
+    return JuraWifiClient(host, port, CONN_ID, auth, "", "EF1139")
+
+
+def _j10_status(*bits: int) -> bytes:
+    """Build an EF1139 status with the given profile bits, MSB first."""
+    return sum(1 << (63 - b) for b in bits).to_bytes(8, "big")
+
+
+@pytest.mark.parametrize("grinder", ["10", "12", "14", "50", "52", "54"])
+def test_j10_preserves_both_grinder_fields(machine, grinder):
+    """The grind and hopper selection survive even with an explicit water override."""
+    saved = f"02{grinder}0609000002000100000000000000"
+    sim = machine(
+        allow_brew=True, status_payload=_j10_status(13, 56), pmode_products={2: saved}
+    )
+    _j10_client(sim).brew("espresso", {"ml": 60})
+    assert _commands(sim) == [
+        "@TM:41,02",
+        f"@TP:02{grinder}060C000002000100000000000000",
+    ]
+
+
+@pytest.mark.parametrize(
+    "blob",
+    [
+        None,
+        "0252",
+        "02510609000002000100000000000000",
+        "02040609000002000100000000000000",
+        "025206FF000002000100000000000000",
+    ],
+)
+def test_j10_no_factory_fallback(machine, blob):
+    """Missing, truncated or invalid saved fields cannot turn into a factory drink."""
+    sim = machine(
+        allow_brew=True,
+        status_payload=_j10_status(13, 56),
+        pmode_products=None if blob is None else {2: blob},
+    )
+    with pytest.raises(JuraWifiError):
+        _j10_client(sim).brew("espresso")
+    assert _commands(sim) == ["@TM:41,02"]
+
+
+@pytest.mark.parametrize(
+    "bits",
+    [(13,), (56,), (13, 56, 1), (13, 56, 0), (13, 56, 49), (13, 56, 50), (13, 56, 36)],
+)
+def test_j10_rechecks_inside_session(machine, bits):
+    """A cached ready state and an earlier cup detection are insufficient."""
+    sim = machine(
+        allow_brew=True,
+        status_payload=_j10_status(13, 56),
+        pmode_products={2: "02520609000002000100000000000000"},
+    )
+    client = _j10_client(sim)
+    assert "coffee_eye_cup_detected" in client.fetch().active_alerts
+    _commands(sim)
+    sim.config.status_payload = _j10_status(*bits)
+    with pytest.raises(JuraWifiError):
+        client.brew("espresso")
+    assert _commands(sim) == ["@TM:41,02"]
+
+
+def test_j10_does_not_retry_refused_brew(machine):
+    """Even a known refusal is a single command."""
+    sim = machine(
+        status_payload=_j10_status(13, 56),
+        pmode_products={3: "03140514000001000100000000000000"},
+    )
+    with pytest.raises(JuraWifiError, match="rejected"):
+        _j10_client(sim).brew("coffee")
+    assert _commands(sim) == ["@TM:41,03", "@TP:03140514000001000100000000000000"]
+
+
+@pytest.mark.parametrize(
+    ("process", "bits"),
+    [("coffee_rinse", (13,)), ("cappu_rinse", (13, 0)), ("cleaning", (13, 3))],
+)
+def test_j10_requires_declared_program_and_tray(machine, process, bits):
+    sim = machine(allow_process=True, status_payload=_j10_status(*bits))
+    with pytest.raises(JuraWifiError):
+        _j10_client(sim).start_process(process)
+    assert not _commands(sim)
+
+
+def test_j10_refuses_unconfirmed_setting(machine):
+    """An ACK and two empty reads must not echo the requested setting."""
+    sim = machine(status_payload=_j10_status(13))
+    client = _j10_client(sim)
+    normal = sim._handle_command
+
+    def ack_only(cmd):
+        if cmd.startswith("@TM:02"):
+            return "@tm:02"
+        return normal(cmd)
+
+    with (
+        patch.object(sim, "_handle_command", side_effect=ack_only),
+        pytest.raises(JuraWifiError, match="verify"),
+    ):
+        client.write_setting("02", "0B")
+    assert sim.config.settings["02"] == "10"
+
+
+@pytest.mark.parametrize(("bit", "side"), [(49, "left"), (50, "right")])
+async def test_j10_alert_entities(hass, machine, mock_config_entry, bit, side):
+    """Hopper-specific flags also drive the summary, and stale alerts go unavailable."""
+    sim = machine(status_payload=_j10_status(13, bit, 56))
+    template = MockConfigEntry(
+        domain=DOMAIN,
+        title="J10 twin",
+        minor_version=2,
+        data={
+            **mock_config_entry.data,
+            "machine_type": "EF1139",
+            "article_number": 15794,
+            "model_name": "J10 twin (NAA)",
+        },
+    )
+    entry = await _entry_for(hass, sim, template, enable_maintenance=True)
+    assert entry.state is ConfigEntryState.LOADED
+    assert not er.async_get(hass).async_get_entity_id(
+        "button", DOMAIN, f"{entry.entry_id}_start_coffee_rinse"
+    )
+    for key in ("beans_empty", f"{side}_beans_empty", "cup_detected"):
+        assert state(hass, "binary_sensor", entry, key).state == "on"
+    assert state(hass, "sensor", entry, "status").state == "attention"
+    other = "right" if side == "left" else "left"
+    assert state(hass, "binary_sensor", entry, f"{other}_beans_empty").state == "off"
+    sim.config.status_payload = _j10_status(13)
+    await entry.runtime_data.async_refresh()
+    for key in ("beans_empty", f"{side}_beans_empty", "cup_detected"):
+        assert state(hass, "binary_sensor", entry, key).state == "off"
+    with patch.object(
+        entry.runtime_data.client,
+        "fetch",
+        side_effect=JuraWifiConnectionError("offline"),
+    ):
+        await entry.runtime_data.async_refresh()
+    assert state(hass, "binary_sensor", entry, "cup_detected").state == "unavailable"
+
+
+def test_j10_missing_status_bytes_do_not_clear_the_cup(machine):
+    sim = machine(status_payload=_j10_status(13)[:7])
+    with pytest.raises(JuraWifiError, match="Incomplete"):
+        _j10_client(sim).fetch()
+
+
+def test_j10_recipe_timeout_sends_no_brew(machine):
+    sim = machine(allow_brew=True, status_payload=_j10_status(13, 56))
+    with (
+        patch.object(api.JuraClient, "read_pmode_product", side_effect=TimeoutError),
+        pytest.raises(JuraWifiError),
+    ):
+        _j10_client(sim).brew("coffee")
+    assert not _commands(sim)
+
+
+def test_j10_requires_idle_status_to_change_settings(machine):
+    sim = machine(status_payload=_j10_status(13, 12))
+    with pytest.raises(JuraWifiError, match="idle"):
+        _j10_client(sim).write_setting("02", "0B")
+    assert not _commands(sim)
